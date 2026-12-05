@@ -133,6 +133,77 @@ class Income {
       );
 }
 
+class StockItem {
+  final int? id;
+  final String name;
+  final double costPerPiece;
+  final DateTime date;
+
+  StockItem({
+    this.id,
+    required this.name,
+    required this.costPerPiece,
+    required this.date,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'costPerPiece': costPerPiece,
+        'date': dateKey(date),
+      };
+
+  factory StockItem.fromMap(Map<String, dynamic> m) => StockItem(
+        id: m['id'] as int?,
+        name: m['name'] as String,
+        costPerPiece: (m['costPerPiece'] as num).toDouble(),
+        date: DateTime.parse(m['date'] as String),
+      );
+}
+
+/// Stock ki harkat: qty + = stock jora, qty − = stock nikala/bika.
+class StockMove {
+  final int? id;
+  final int itemId;
+  final int qty;
+  final DateTime date;
+  final String note;
+
+  StockMove({
+    this.id,
+    required this.itemId,
+    required this.qty,
+    required this.date,
+    this.note = '',
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'itemId': itemId,
+        'qty': qty,
+        'date': dateKey(date),
+        'note': note,
+      };
+
+  factory StockMove.fromMap(Map<String, dynamic> m) => StockMove(
+        id: m['id'] as int?,
+        itemId: m['itemId'] as int,
+        qty: m['qty'] as int,
+        date: DateTime.parse(m['date'] as String),
+        note: (m['note'] as String?) ?? '',
+      );
+}
+
+/// Stock item + baqi tadaad (list dikhane ke liye).
+class StockEntry {
+  final StockItem item;
+  final int remaining;
+
+  StockEntry(this.item, this.remaining);
+
+  double get value => remaining * item.costPerPiece;
+}
+
 class ReminderItem {
   final int? id;
   final String name;
@@ -199,7 +270,7 @@ class AppDb {
     final dir = await getDatabasesPath();
     return openDatabase(
       p.join(dir, 'kharcha_tracker.db'),
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute(
           'CREATE TABLE expenses('
@@ -220,11 +291,15 @@ class AppDb {
           'monthly INTEGER NOT NULL)',
         );
         await _createIncomeTable(db);
+        await _createStockTables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
-        // v1 -> v2: sirf income table jodna hai; purana data waisa hi rahega.
+        // Purana data waisa hi rahega; sirf naye tables jodein ge.
         if (oldVersion < 2) {
           await _createIncomeTable(db);
+        }
+        if (oldVersion < 3) {
+          await _createStockTables(db);
         }
       },
     );
@@ -237,6 +312,24 @@ class AppDb {
       'amount REAL NOT NULL, '
       'name TEXT NOT NULL, '
       'source TEXT NOT NULL, '
+      'date TEXT NOT NULL, '
+      'note TEXT)',
+    );
+  }
+
+  static Future<void> _createStockTables(Database db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS stock_items('
+      'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+      'name TEXT NOT NULL, '
+      'costPerPiece REAL NOT NULL, '
+      'date TEXT NOT NULL)',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS stock_moves('
+      'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+      'itemId INTEGER NOT NULL, '
+      'qty INTEGER NOT NULL, '
       'date TEXT NOT NULL, '
       'note TEXT)',
     );
@@ -301,6 +394,44 @@ class AppDb {
     final rows =
         await d.rawQuery('SELECT COALESCE(SUM(amount), 0) AS s FROM expenses');
     return (rows.first['s'] as num).toDouble();
+  }
+
+  /// Naya stock item + pehli tadaad aik sath save.
+  static Future<int> addStockItem(StockItem item, int initialQty) async {
+    final d = await db;
+    final id = await d.insert('stock_items', item.toMap());
+    await d.insert(
+      'stock_moves',
+      StockMove(itemId: id, qty: initialQty, date: item.date).toMap(),
+    );
+    return id;
+  }
+
+  static Future<void> addStockMove(StockMove m) async {
+    final d = await db;
+    await d.insert('stock_moves', m.toMap());
+  }
+
+  static Future<void> deleteStockItem(int id) async {
+    final d = await db;
+    await d.delete('stock_moves', where: 'itemId = ?', whereArgs: [id]);
+    await d.delete('stock_items', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// Saray stock items baqi tadaad ke sath.
+  static Future<List<StockEntry>> stockEntries() async {
+    final d = await db;
+    final itemRows = await d.query('stock_items', orderBy: 'name ASC');
+    final moveRows = await d.query('stock_moves');
+    final qtyByItem = <int, int>{};
+    for (final r in moveRows) {
+      final m = StockMove.fromMap(r);
+      qtyByItem[m.itemId] = (qtyByItem[m.itemId] ?? 0) + m.qty;
+    }
+    return itemRows
+        .map(StockItem.fromMap)
+        .map((item) => StockEntry(item, qtyByItem[item.id] ?? 0))
+        .toList();
   }
 
   static Future<int> addReminder(ReminderItem r) async {
@@ -464,7 +595,11 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
-      body: _tab == 0 ? const ExpensesTab() : const RemindersTab(),
+      body: _tab == 0
+          ? const ExpensesTab()
+          : _tab == 1
+              ? const StockTab()
+              : const RemindersTab(),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _tab,
         onTap: (i) => setState(() => _tab = i),
@@ -475,6 +610,10 @@ class _HomeScreenState extends State<HomeScreen> {
           BottomNavigationBarItem(
             icon: Icon(Icons.account_balance_wallet),
             label: 'Hisaab',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.inventory_2),
+            label: 'Stock',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.notifications_active),
@@ -1323,6 +1462,535 @@ class _AddIncomeSheetState extends State<AddIncomeSheet> {
                 child: const Text(
                   'Save Karein',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Stock tab
+// ---------------------------------------------------------------------------
+
+class StockTab extends StatefulWidget {
+  const StockTab({super.key});
+
+  @override
+  State<StockTab> createState() => _StockTabState();
+}
+
+class _StockTabState extends State<StockTab> {
+  List<StockEntry> _entries = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final entries = await AppDb.stockEntries();
+    if (!mounted) return;
+    setState(() {
+      _entries = entries;
+      _loading = false;
+    });
+  }
+
+  double get _totalValue => _entries.fold(0, (s, e) => s + e.value);
+
+  Future<void> _addItem() async {
+    final added = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: kSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => const AddStockSheet(),
+    );
+    if (added == true) _load();
+  }
+
+  Future<void> _move(StockEntry entry, bool isIn) async {
+    final done = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: kSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => StockMoveSheet(entry: entry, isIn: isIn),
+    );
+    if (done == true) _load();
+  }
+
+  Future<void> _delete(StockEntry entry) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: kSurface,
+        title: const Text('Stock delete karein?'),
+        content: Text(
+            '${entry.item.name} — baqi ${entry.remaining} adad. Ye item aur is ka hisaab delete ho jayega.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Nahi'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete', style: TextStyle(color: kRed)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && entry.item.id != null) {
+      await AppDb.deleteStockItem(entry.item.id!);
+      _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _addItem,
+        icon: const Icon(Icons.add),
+        label: const Text('Naya Stock'),
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator(color: kGold))
+          : RefreshIndicator(
+              color: kGold,
+              onRefresh: _load,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
+                children: [
+                  // Kul stock ki qeemat card
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF2A2410), Color(0xFF16161A)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: kGold.withValues(alpha: 0.5)),
+                    ),
+                    child: Column(
+                      children: [
+                        const Text('Kul Stock Ki Qeemat',
+                            style: TextStyle(color: kMuted, fontSize: 13)),
+                        const SizedBox(height: 4),
+                        Text(
+                          rs(_totalValue),
+                          style: const TextStyle(
+                            fontSize: 32,
+                            fontWeight: FontWeight.bold,
+                            color: kGold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Stock Ki List',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: kGoldLight,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_entries.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: Text(
+                          'Abhi koi stock nahi.\nNeeche "Naya Stock" dabayein.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: kMuted),
+                        ),
+                      ),
+                    ),
+                  ..._entries.map((entry) {
+                    final out = entry.remaining <= 0;
+                    return Card(
+                      color: kSurface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(
+                          color: out ? kRed : kSurface2,
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    entry.item.name,
+                                    style: const TextStyle(
+                                      color: kText,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline,
+                                      color: kRed, size: 20),
+                                  onPressed: () => _delete(entry),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              out
+                                  ? 'Stock khatam ho gaya!'
+                                  : 'Baqi Stock: ${entry.remaining} adad',
+                              style: TextStyle(
+                                color: out ? kRed : kGoldLight,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '1 adad ki laagat: ${rs(entry.item.costPerPiece)} • Kul qeemat: ${rs(entry.value)}',
+                              style: const TextStyle(color: kMuted),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    onPressed: () => _move(entry, true),
+                                    icon: const Icon(Icons.add),
+                                    label: const Text('Stock Jorein'),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: kGreen,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    onPressed:
+                                        out ? null : () => _move(entry, false),
+                                    icon: const Icon(Icons.remove),
+                                    label: const Text('Stock Nikalein'),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: kGold,
+                                      foregroundColor: Colors.black,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Add stock sheet
+// ---------------------------------------------------------------------------
+
+class AddStockSheet extends StatefulWidget {
+  const AddStockSheet({super.key});
+
+  @override
+  State<AddStockSheet> createState() => _AddStockSheetState();
+}
+
+class _AddStockSheetState extends State<AddStockSheet> {
+  final _nameCtrl = TextEditingController();
+  final _qtyCtrl = TextEditingController();
+  final _costCtrl = TextEditingController();
+  DateTime _date = DateTime.now();
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _qtyCtrl.dispose();
+    _costCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null) setState(() => _date = picked);
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    final qty = int.tryParse(_qtyCtrl.text.trim());
+    final cost = double.tryParse(_costCtrl.text.trim());
+    if (name.isEmpty || qty == null || qty <= 0 || cost == null || cost < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Naam, tadaad aur laagat lazmi likhein.')),
+      );
+      return;
+    }
+    await AppDb.addStockItem(
+      StockItem(name: name, costPerPiece: cost, date: _date),
+      qty,
+    );
+    if (mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Naya Stock',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: kGold,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Product ka naam (masalan: Hair Oil 200ml)',
+                prefixIcon: Icon(Icons.inventory_2, color: kGold),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _qtyCtrl,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: 'Tadaad (kitne adad hain)',
+                prefixIcon: Icon(Icons.numbers, color: kGold),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _costCtrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              ],
+              decoration: const InputDecoration(
+                labelText: '1 adad ki laagat (Rs)',
+                prefixIcon: Icon(Icons.payments, color: kGold),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.calendar_month, color: kGold),
+              title: Text('Tareekh: ${prettyDate(_date)}'),
+              trailing: TextButton(
+                onPressed: _pickDate,
+                child: const Text('Badlein'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _save,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kGold,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text(
+                  'Save Karein',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Stock in/out sheet
+// ---------------------------------------------------------------------------
+
+class StockMoveSheet extends StatefulWidget {
+  final StockEntry entry;
+  final bool isIn;
+
+  const StockMoveSheet({super.key, required this.entry, required this.isIn});
+
+  @override
+  State<StockMoveSheet> createState() => _StockMoveSheetState();
+}
+
+class _StockMoveSheetState extends State<StockMoveSheet> {
+  final _qtyCtrl = TextEditingController();
+  final _noteCtrl = TextEditingController();
+  DateTime _date = DateTime.now();
+
+  @override
+  void dispose() {
+    _qtyCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null) setState(() => _date = picked);
+  }
+
+  Future<void> _save() async {
+    final qty = int.tryParse(_qtyCtrl.text.trim());
+    if (qty == null || qty <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Tadaad lazmi likhein.')),
+      );
+      return;
+    }
+    if (!widget.isIn && qty > widget.entry.remaining) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(
+                'Baqi stock sirf ${widget.entry.remaining} adad hai — itna nahi nikal sakta.')),
+      );
+      return;
+    }
+    await AppDb.addStockMove(StockMove(
+      itemId: widget.entry.item.id!,
+      qty: widget.isIn ? qty : -qty,
+      date: _date,
+      note: _noteCtrl.text.trim(),
+    ));
+    if (mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.isIn ? 'Stock Jorein' : 'Stock Nikalein';
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$title — ${widget.entry.item.name}',
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: kGold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Baqi stock: ${widget.entry.remaining} adad',
+              style: const TextStyle(color: kMuted),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _qtyCtrl,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                labelText: widget.isIn
+                    ? 'Kitne adad jorne hain'
+                    : 'Kitne adad nikalne / bikne hain',
+                prefixIcon: const Icon(Icons.numbers, color: kGold),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.calendar_month, color: kGold),
+              title: Text('Tareekh: ${prettyDate(_date)}'),
+              trailing: TextButton(
+                onPressed: _pickDate,
+                child: const Text('Badlein'),
+              ),
+            ),
+            TextField(
+              controller: _noteCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Note (agar chahein)',
+                prefixIcon: Icon(Icons.note, color: kGold),
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _save,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: widget.isIn ? kGreen : kGold,
+                  foregroundColor: widget.isIn ? Colors.white : Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: Text(
+                  widget.isIn ? 'Stock Jor Dein' : 'Stock Nikal Dein',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 16),
                 ),
               ),
             ),

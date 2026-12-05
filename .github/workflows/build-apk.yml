@@ -89,6 +89,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp build/app/outputs/flutter-apk/app-release.apk KharchaTracker-1.1.0.apk
-          gh release create v1.1.0 --title "Kharcha Tracker v1.1.0" --notes "Kharcha Tracker v1.1.0 — ab Aamdani aur Baqi Paisa (balance) bhi: paisa aaye to aamdani add karein, kharcha khud baqi paisay se minus hoga. APK download karke phone mein install karein." || true
+          gh release create v1.1.0 --title "Kharcha Tracker v1.1.0" --notes "Kharcha Tracker v1.1.0 — ab Aamdani + Baqi Paisa (balance) aur Stock bhi: paisa aaye to aamdani add karein, kharcha khud baqi paisay se minus hoga; Stock tab mein dukaan ka stock jorein/nikalein, baqi tadaad aur kul qeemat khud banti hai. APK download karke phone mein install karein." || true
           gh release upload v1.1.0 KharchaTracker-1.1.0.apk --clobber
           echo "APK release par upload ho gaya."
