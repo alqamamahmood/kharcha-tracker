@@ -84,11 +84,11 @@ jobs:
           ls -lh build/app/outputs/flutter-apk/app-release.apk
           sha256sum build/app/outputs/flutter-apk/app-release.apk
 
-      - name: Upload APK to permanent release v1.0.0
+      - name: Upload APK to permanent release v1.1.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp build/app/outputs/flutter-apk/app-release.apk KharchaTracker-1.0.0.apk
-          gh release create v1.0.0 --title "Kharcha Tracker v1.0.0" --notes "Kharcha Tracker — zaati aur karobar kharcha ka hisaab. APK download karke phone mein install karein." || true
-          gh release upload v1.0.0 KharchaTracker-1.0.0.apk --clobber
+          cp build/app/outputs/flutter-apk/app-release.apk KharchaTracker-1.1.0.apk
+          gh release create v1.1.0 --title "Kharcha Tracker v1.1.0" --notes "Kharcha Tracker v1.1.0 — ab Aamdani aur Baqi Paisa (balance) bhi: paisa aaye to aamdani add karein, kharcha khud baqi paisay se minus hoga. APK download karke phone mein install karein." || true
+          gh release upload v1.1.0 KharchaTracker-1.1.0.apk --clobber
           echo "APK release par upload ho gaya."
